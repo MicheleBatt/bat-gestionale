@@ -1,11 +1,33 @@
-<%# L'intervallo mostrato arriva dai parametri from/to: se cade dentro un unico mese basta
+<%# L'intervallo mostrato arriva dai filtri Dal/Al: se cade dentro un unico mese basta
     indicare il giorno iniziale, altrimenti serve la data completa da entrambi i lati %>
 <% same_month = @period_start.beginning_of_month == @period_end.beginning_of_month %>
 <% period_label = same_month ? "#{l(@period_start, format: '%-d')} – #{l(@period_end, format: '%-d %B %Y')}"
                              : "#{l(@period_start, format: '%-d %B %Y')} – #{l(@period_end, format: '%-d %B %Y')}" %>
-<% period_month = l(@period_start, format: '%B') %>
-<%# "ad aprile", "ad agosto", "ad ottobre", ma "a gennaio": la d eufonica davanti a vocale %>
-<% in_current_month = "#{period_month.match?(/\A[aeiou]/i) ? 'ad' : 'a'} #{period_month}" %>
+
+<%# I titoli citano un mese o un anno solo quando il periodo coincide esattamente con un
+    mese intero o un anno intero, dal primo all'ultimo giorno. In ogni altro caso
+    descrivono l'intervallo impostato nei filtri. %>
+<% whole_month = @period_start == @period_start.beginning_of_month && @period_end == @period_start.end_of_month %>
+<% whole_year = @period_start == @period_start.beginning_of_year && @period_end == @period_start.end_of_year %>
+<%# L'anno accompagna il mese solo se non è quello in corso, per non appesantire i titoli %>
+<% month_name = l(@period_start, format: @period_start.year == Date.today.year ? '%B' : '%B %Y') %>
+
+<% if whole_month %>
+  <%# "ad aprile", "ad agosto", "ad ottobre", ma "a gennaio": la d eufonica davanti a vocale %>
+  <% period_title = "#{month_name.match?(/\A[aeiou]/i) ? 'ad' : 'a'} #{month_name}" %>
+  <% closing_label = "a fine #{month_name}" %>
+<% elsif whole_year %>
+  <% period_title = "nel #{@period_start.year}" %>
+  <% closing_label = "a fine #{@period_start.year}" %>
+<% else %>
+  <% period_title = same_month ? "dal #{l(@period_start, format: '%-d')} al #{l(@period_end, format: '%-d %B %Y')}"
+                               : "dal #{l(@period_start, format: '%-d %B %Y')} al #{l(@period_end, format: '%-d %B %Y')}" %>
+  <%# Le giacenze sono calcolate alla data "Al" %>
+  <% closing_label = "al #{l(@closing_date, format: '%-d %B %Y')}" %>
+<% end %>
+
+<%# Nell'intestazione l'intervallo compare già per esteso accanto: basta "nel periodo" %>
+<% hero_period = whole_month || whole_year ? period_title : 'nel periodo' %>
 
 <%# Opzioni comuni ai grafici, allineate a quelle del partial layouts/_charts %>
 <% chart_font = { family: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" } %>
@@ -45,7 +67,7 @@
             <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
           <% end %>
 
-          <span>Attività <%= in_current_month %> · <%= period_label %></span>
+          <span>Attività <%= hero_period %> · <%= period_label %></span>
 
           <%= link_to organization_path(@organization, @next_period),
                       class: "v2-dash-period-arrow",
@@ -76,7 +98,7 @@
           <svg class="ico" viewBox="0 0 24 24"><path d="M12 1v22M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/></svg>
         </div>
         <div>
-          <div class="v2-metric-label">Giacenza a fine <%= period_month %></div>
+          <div class="v2-metric-label">Giacenza <%= closing_label %></div>
           <div class="v2-metric-value <%= 'neg' if @global_amount.negative? %>">
             <%= to_visible_amount(@global_amount, false) %><span class="v2-metric-currency">&euro;</span>
           </div>
@@ -180,9 +202,67 @@
       </div>
     </section>
 
+    <%# Filtri sui movimenti: aggiornano metriche, grafici e lista dei movimenti %>
+    <section class="v2-filters">
+      <div class="accordion" id="v2FiltersAccordion">
+        <div class="accordion-item v2-accordion-item">
+          <h2 class="accordion-header">
+            <button class="accordion-button v2-accordion-btn" type="button" data-bs-toggle="collapse" data-bs-target="#v2FiltersBody" aria-expanded="true" aria-controls="v2FiltersBody">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
+              Filtri
+            </button>
+          </h2>
+          <div id="v2FiltersBody" class="accordion-collapse collapse show" data-bs-parent="#v2FiltersAccordion">
+            <div class="accordion-body v2-accordion-body">
+              <%= search_form_for @search, url: organization_path(@organization), method: :get, html: { class: 'v2-filters-form' } do |f| %>
+                <div class="v2-filter-group">
+                  <%= f.label :causal_cont, 'Causale' %>
+                  <%= f.text_field :causal_cont, placeholder: 'Filtra per causale...', class: 'v2-input' %>
+                </div>
+                <div class="v2-filter-group">
+                  <%= f.label :count_id_eq, 'Conto' %>
+                  <%= f.select :count_id_eq,
+                               options_for_select(@organization.not_deleted_counts.map { |count| [count.name, count.id] }, @search.count_id_eq),
+                               { include_blank: 'Tutti i conti' },
+                               class: 'v2-select' %>
+                </div>
+                <div class="v2-filter-group">
+                  <%= f.label :movement_type_eq, 'Tipo' %>
+                  <%= f.select :movement_type_eq, options_for_select(movement_types_for_select, @search.movement_type_eq), { include_blank: 'Qualunque' }, class: 'v2-select' %>
+                </div>
+                <div class="v2-filter-group">
+                  <%= f.label :expense_item_id_eq, 'Voce di spesa' %>
+                  <%= f.select :expense_item_id_eq, options_for_select(expense_items_for_select(@organization), @search.expense_item_id_eq), { include_blank: 'Qualunque' }, class: 'v2-select' %>
+                </div>
+                <%# Le date non passano da @search: il controller le ha già normalizzate nel periodo %>
+                <div class="v2-filter-group">
+                  <%= f.label :emitted_at_gteq, 'Dal' %>
+                  <%= f.date_field :emitted_at_gteq, value: @period_start.iso8601, class: 'v2-input' %>
+                </div>
+                <div class="v2-filter-group">
+                  <%= f.label :emitted_at_lteq, 'Al' %>
+                  <%= f.date_field :emitted_at_lteq, value: @period_end.iso8601, class: 'v2-input' %>
+                </div>
+                <div class="v2-filter-actions">
+                  <button type="submit" class="v2-btn-search">
+                    <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+                    Cerca
+                  </button>
+                  <%= link_to organization_path(@organization), class: "v2-btn-reset", data: { turbo: false } do %>
+                    <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M1 4v6h6M23 20v-6h-6"/><path d="M20.49 9A9 9 0 005.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 013.51 15"/></svg>
+                    Reset
+                  <% end %>
+                </div>
+              <% end %>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <%# Andamento entrate/uscite %>
     <div class="v2-chart-card">
-      <% chart_title = "Entrate/Uscite su tutti i conti #{in_current_month}" %>
+      <% chart_title = "Entrate/Uscite su tutti i conti #{period_title}" %>
       <%# Senza un massimo esplicito Chart.js arrotonda la cima dell'asse a un valore tondo,
           lasciando molto spazio vuoto sopra la colonna più alta %>
       <% in_out_max = @in_out_by_day.flat_map { |serie| serie[:data].values }.max.to_f %>
@@ -201,7 +281,7 @@
 
     <%# Ripartizioni %>
     <div class="v2-chart-card v2-mov-chart">
-      <% chart_title = "Uscite per voce di spesa #{in_current_month}" %>
+      <% chart_title = "Uscite per voce di spesa #{period_title}" %>
       <% expenses_total = @expenses_by_item.values.sum.to_f.round(2) %>
       <%# Con una serie singola Chartkick interpreta colors come un colore per barra:
           ogni voce di spesa mantiene così il colore scelto dall'utente %>
@@ -219,7 +299,7 @@
 
     <%# Sugli schermi stretti la legenda passa sotto al grafico, come nella pagina statistiche %>
     <div class="v2-chart-card" data-controller="pie-legend">
-      <% chart_title = "Giacenza per conto a fine #{period_month}" %>
+      <% chart_title = "Giacenza per conto #{closing_label}" %>
       <%= pie_chart @amount_by_count,
                     title: chart_title,
                     height: "420px",
@@ -245,9 +325,9 @@
 
         <% if @movements_count > @recent_movements.size %>
           <div class="v2-dash-panel-foot" id="dashboard_movements_more">
-            <%# L'intervallo va trasmesso, altrimenti il caricamento incrementale
-                riporterebbe i movimenti del mese corrente invece di quello mostrato %>
-            <%= link_to month_movements_organization_path(@organization, from: @period_start, to: @period_end),
+            <%# Periodo e filtri vanno trasmessi, altrimenti il caricamento incrementale
+                riporterebbe i movimenti del mese corrente senza filtri %>
+            <%= link_to month_movements_organization_path(@organization, dashboard_query),
                         class: "v2-chart-link-btn",
                         data: { turbo_stream: true } do %>
               vedi tutti

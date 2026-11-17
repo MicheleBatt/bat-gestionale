@@ -4,8 +4,14 @@ class OrganizationsController < ApplicationController
 
   include ApplicationHelper
 
-  # Quanti movimenti del mese mostra la dashboard prima del "vedi tutti"
-  DASHBOARD_MOVEMENTS_LIMIT = 10
+  # Quanti movimenti del periodo mostra la dashboard prima del "vedi tutti"
+  DASHBOARD_MOVEMENTS_LIMIT = 50
+
+  # Filtri ransack accettati dalla barra dei filtri della dashboard. Le date sono gestite a
+  # parte da set_dashboard_period, perché emitted_at è un datetime e il confronto va fatto
+  # sull'intera giornata.
+  DASHBOARD_FILTER_KEYS = %w[causal_cont movement_type_eq expense_item_id_eq count_id_eq].freeze
+  DASHBOARD_DATE_KEYS = %w[emitted_at_gteq emitted_at_lteq].freeze
 
   # GET /organizations or /organizations.json
   def index
@@ -25,11 +31,17 @@ class OrganizationsController < ApplicationController
     @memberships = @organization.memberships.includes(:user).sort_by { |membership| membership.username.to_s.downcase }
 
     set_dashboard_period
+    set_dashboard_filters
 
-    # Tutta la pagina guarda la fine del mese mostrato: i conti sono quelli già esistenti
-    # a quella data e le giacenze sono quelle che risultavano allora, non quelle di oggi.
-    @closing_date = @period_end.end_of_month
+    # Tutta la pagina guarda la data finale del periodo (il filtro "Al"): i conti sono quelli
+    # già esistenti a quella data e le giacenze sono quelle che risultavano allora, non
+    # quelle di oggi. Senza filtri è l'ultimo giorno del mese corrente.
+    @closing_date = @period_end
     @counts = @organization.not_deleted_counts.where(created_at: ..@closing_date.end_of_day)
+
+    # Il grafico della giacenza per conto segue il filtro sul conto; gli altri filtri
+    # riguardano i movimenti e non hanno senso applicati a un saldo.
+    @chart_counts = @filters['count_id_eq'].present? ? @counts.where(id: @filters['count_id_eq']) : @counts
 
     # initial_amount_by_date somma i movimenti *precedenti* alla data indicata: per includere
     # anche l'ultimo giorno del mese si passa il giorno successivo. Il metodo valorizza già
@@ -37,11 +49,12 @@ class OrganizationsController < ApplicationController
     day_after = @closing_date + 1.day
     @global_amount = @organization.initial_amount_by_date(day_after.year, day_after.month, day_after.day).to_f.round(2)
 
-    # Intervalli dei pulsanti di navigazione: mese pieno, dal primo all'ultimo giorno
+    # Intervalli dei pulsanti di navigazione: mese pieno, dal primo all'ultimo giorno.
+    # Gli altri filtri restano quelli scelti, così si scorre fra i mesi senza perderli.
     previous_month = @period_start.prev_month
     next_month = @period_start.next_month
-    @previous_period = { from: previous_month.beginning_of_month, to: previous_month.end_of_month }
-    @next_period = { from: next_month.beginning_of_month, to: next_month.end_of_month }
+    @previous_period = dashboard_query(previous_month.beginning_of_month, previous_month.end_of_month)
+    @next_period = dashboard_query(next_month.beginning_of_month, next_month.end_of_month)
 
     period_movements = month_movements_scope
 
@@ -63,7 +76,7 @@ class OrganizationsController < ApplicationController
     @period_balance = (@period_in + @period_out).round(2)
 
     @in_out_by_day = in_out_by_day(cash_movements)
-    @amount_by_count = amount_by_count(@counts)
+    @amount_by_count = amount_by_count(@chart_counts)
     @expenses_by_item, @expense_items_colors = expenses_by_item(cash_movements)
 
     @deadlines = @organization.deadlines
@@ -78,6 +91,7 @@ class OrganizationsController < ApplicationController
     authorize! :show, @organization
 
     set_dashboard_period
+    set_dashboard_filters
     @movements = month_movements_scope.offset(DASHBOARD_MOVEMENTS_LIMIT)
 
     respond_to do |format|
@@ -171,39 +185,56 @@ class OrganizationsController < ApplicationController
       @organization = Organization.find(params[:id])
     end
 
-    # Finestra temporale della dashboard: il mese corrente, dal primo del mese a oggi
-    # Il periodo mostrato è un intervallo di date preso dai parametri della richiesta.
-    # Senza parametri vale il mese corrente, dal primo giorno a oggi; i pulsanti di
-    # navigazione fra i mesi non fanno altro che riproporre la stessa pagina con
-    # l'intervallo spostato indietro o avanti.
+    # Parametri q della richiesta come hash semplice (vuoto se assenti)
+    def dashboard_params
+      params[:q].respond_to?(:to_unsafe_h) ? params[:q].to_unsafe_h : {}
+    end
+
+    # Il periodo mostrato è l'intervallo Dal/Al della barra dei filtri. Senza parametri vale
+    # il mese corrente per intero; i pulsanti di navigazione fra i mesi non fanno altro che
+    # riproporre la stessa pagina con l'intervallo spostato indietro o avanti.
     def set_dashboard_period
-      @period_start = data_da_parametro(:from) || Date.today.beginning_of_month
-      @period_end = data_da_parametro(:to) || Date.today
+      @period_start = date_param(dashboard_params['emitted_at_gteq']) || Date.today.beginning_of_month
+      @period_end = date_param(dashboard_params['emitted_at_lteq']) || Date.today.end_of_month
 
       # Un intervallo rovesciato produrrebbe pagine vuote senza spiegazione
       @period_start, @period_end = @period_end, @period_start if @period_start > @period_end
     end
 
-    # Interpreta una data dai parametri, ignorando valori assenti o malformati
-    def data_da_parametro(nome)
-      valore = params[nome]
-      return nil if valore.blank?
+    # Filtri sui movimenti diversi dalle date, limitati a quelli previsti dalla barra.
+    # @search alimenta il form; le date le mostra il form a partire dal periodo.
+    def set_dashboard_filters
+      @filters = dashboard_params.slice(*DASHBOARD_FILTER_KEYS).compact_blank
+      @search = @organization.movements.ransack(@filters)
+    end
 
-      Date.parse(valore)
+    # Parametri da passare ai link della dashboard per mantenere filtri e periodo
+    def dashboard_query(from = @period_start, to = @period_end)
+      { q: @filters.merge('emitted_at_gteq' => from.iso8601, 'emitted_at_lteq' => to.iso8601) }
+    end
+    helper_method :dashboard_query
+
+    # Interpreta una data dai parametri, ignorando valori assenti o malformati
+    def date_param(value)
+      return nil if value.blank?
+
+      Date.parse(value.to_s)
     rescue Date::Error
       nil
     end
 
-    # Movimenti del periodo, dal più recente: la stessa base per la dashboard e per il
-    # caricamento incrementale, così le due liste non possono divergere
+    # Movimenti del periodo che rispettano i filtri, dal più recente: la stessa base per la
+    # dashboard e per il caricamento incrementale, così le due liste non possono divergere.
+    # Il filtro sul conto passa da @organization.movements: un id di un conto altrui non
+    # restituisce nulla.
     def month_movements_scope
-      @organization.movements
-                   .includes(:count, :expense_item)
-                   .where(emitted_at: @period_start.beginning_of_day..@period_end.end_of_day)
-                   # reorder e non order: l'associazione movements passa da counts, che ordina
-                   # per ordering_number, e order si limiterebbe ad accodarsi a quello. La lista
-                   # risulterebbe raggruppata per conto invece che cronologica.
-                   .reorder(emitted_at: :desc, id: :desc)
+      @search.result
+             .includes(:count, :expense_item)
+             .where(emitted_at: @period_start.beginning_of_day..@period_end.end_of_day)
+             # reorder e non order: l'associazione movements passa da counts, che ordina
+             # per ordering_number, e order si limiterebbe ad accodarsi a quello. La lista
+             # risulterebbe raggruppata per conto invece che cronologica.
+             .reorder(emitted_at: :desc, id: :desc)
     end
 
     # Entrate e uscite giorno per giorno nel periodo, pronte per il grafico a colonne.
@@ -213,23 +244,42 @@ class OrganizationsController < ApplicationController
       incomes = Hash.new(0.0)
       outflows = Hash.new(0.0)
 
+      labels, label_for = in_out_buckets
+
       movements.each do |movement|
         bucket = movement.amount.to_f > 0 ? incomes : outflows
-        bucket[movement.emitted_at.to_date] += movement.amount.to_f
+        bucket[label_for.call(movement.emitted_at.to_date)] += movement.amount.to_f
       end
 
-      # Le chiavi sono etichette già formattate (es. "26/08") e non oggetti Date: passando
-      # le date, Chartkick costruirebbe un asse temporale con etichette in formato ISO.
       # Uscite prima delle entrate, come nel grafico della pagina statistiche: l'ordine
       # delle serie determina l'ordine delle barre e l'abbinamento con i colori.
-      # L'asse arriva sempre all'ultimo giorno del mese mostrato: nel mese in corso il periodo
-      # si ferma a oggi, ma il grafico deve comunque riservare lo spazio ai giorni futuri
-      # (che restano a zero) invece di troncarsi a metà.
-      days = (@period_start..@period_end.end_of_month).to_a
       [
-        { name: 'Uscite', data: days.to_h { |day| [day.strftime('%-d'), outflows[day].abs.round(2)] } },
-        { name: 'Entrate', data: days.to_h { |day| [day.strftime('%-d'), incomes[day].round(2)] } }
+        { name: 'Uscite', data: labels.to_h { |label| [label, outflows[label].abs.round(2)] } },
+        { name: 'Entrate', data: labels.to_h { |label| [label, incomes[label].round(2)] } }
       ]
+    end
+
+    # Colonne del grafico entrate/uscite e funzione che assegna una data alla sua colonna.
+    # Le etichette sono stringhe già formattate e non oggetti Date: passando le date,
+    # Chartkick costruirebbe un asse temporale con etichette in formato ISO.
+    #  - periodo dentro un solo mese: un giorno per colonna ("26"), fino all'ultimo giorno
+    #    del mese, così il mese in corso riserva lo spazio ai giorni futuri;
+    #  - fino a circa tre mesi: un giorno per colonna con il mese ("26/08"), perché il solo
+    #    giorno si ripeterebbe e le colonne di mesi diversi finirebbero sommate;
+    #  - oltre: una colonna per mese ("08/2026"), altrimenti le barre diventano illeggibili.
+    def in_out_buckets
+      if @period_start.beginning_of_month == @period_end.beginning_of_month
+        label_for = ->(date) { date.strftime('%-d') }
+        dates = (@period_start..@period_end.end_of_month).to_a
+      elsif (@period_end - @period_start).to_i <= 92
+        label_for = ->(date) { date.strftime('%-d/%m') }
+        dates = (@period_start..@period_end).to_a
+      else
+        label_for = ->(date) { date.strftime('%m/%Y') }
+        dates = (@period_start..@period_end).map(&:beginning_of_month).uniq
+      end
+
+      [dates.map(&label_for), label_for]
     end
 
     # Controvalore in euro di ogni conto alla fine del mese mostrato, per il grafico a
