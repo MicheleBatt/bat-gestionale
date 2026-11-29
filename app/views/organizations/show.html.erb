@@ -143,6 +143,37 @@
         </div>
       </div>
 
+      <% if @show_metals_variation %>
+        <div class="v2-metric" title="Variazione del controvalore dei piani sui metalli preziosi, non compresa nel saldo del periodo">
+          <%# Stessa convenzione del saldo: freccia in giù verde se il valore cresce,
+              freccia in su rossa se cala %>
+          <div class="v2-metric-icon <%= @metals_variation.negative? ? 'green neg' : 'green' %>">
+            <% if @metals_variation.negative? %>
+              <svg class="ico" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+            <% else %>
+              <svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+            <% end %>
+          </div>
+          <div>
+            <div class="v2-metric-label">Valore metalli</div>
+            <div class="v2-metric-value <%= @metals_variation.negative? ? 'neg' : ('pos' if @metals_variation.positive?) %>">
+              <%= '+' if @metals_variation.positive? %><%= to_visible_amount(@metals_variation, false) %><span class="v2-metric-currency">&euro;</span>
+            </div>
+            <%# Prima la parte dovuta ai grammi comprati o venduti, poi quella dovuta alle quotazioni %>
+            <div class="v2-dash-metric-detail">
+              <span class="v2-dash-metric-split <%= @metals_movements_value.negative? ? 'neg' : 'pos' %>">
+                <%= '+' unless @metals_movements_value.negative? %><%= to_visible_amount(@metals_movements_value, false) %> &euro;
+                <small>movimenti</small>
+              </span>
+              <span class="v2-dash-metric-split <%= @metals_price_variation.negative? ? 'neg' : 'pos' %>">
+                <%= '+' unless @metals_price_variation.negative? %><%= to_visible_amount(@metals_price_variation, false) %> &euro;
+                <small>quotazioni</small>
+              </span>
+            </div>
+          </div>
+        </div>
+      <% end %>
+
       <div class="v2-metric v2-metric-clickable">
         <%= link_to organization_deadlines_path(@organization), class: "v2-metric-link", title: "Vai alle scadenze" do %>
           <div class="v2-metric-icon <%= @deadlines.any?(&:expired?) ? 'amber' : 'purple' %>">

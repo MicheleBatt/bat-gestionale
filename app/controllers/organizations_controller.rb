@@ -75,6 +75,10 @@ class OrganizationsController < ApplicationController
     @period_out = cash_movements.sum { |movement| [movement.amount.to_f, 0].min }.round(2)
     @period_balance = (@period_in + @period_out).round(2)
 
+    # Proprio perché il saldo esclude i piani in metalli, la loro variazione di valore va
+    # mostrata a parte: saldo + variazione metalli = variazione della giacenza complessiva.
+    set_metals_variation
+
     @in_out_by_day = in_out_by_day(cash_movements)
     @amount_by_count = amount_by_count(@chart_counts)
     @expenses_by_item, @expense_items_colors = expenses_by_item(cash_movements)
@@ -296,6 +300,41 @@ class OrganizationsController < ApplicationController
                 end
         result[count.name] = value.round(2) if value.positive?
       end
+    end
+
+    # Variazione del controvalore dei piani sui metalli nel periodo, divisa fra la parte
+    # dovuta ai movimenti (grammi comprati o venduti, al prezzo del giorno) e quella dovuta
+    # all'andamento delle quotazioni. La voce compare solo se fra i conti mostrati c'è almeno
+    # un piano sui metalli e se non sono attivi filtri sui movimenti (tipo, causale, voce di
+    # spesa): con quei filtri il saldo riguarda solo una parte dei movimenti e la
+    # variazione dei metalli non sarebbe più confrontabile.
+    def set_metals_variation
+      metal_counts = @chart_counts.select(&:metal_account?)
+      @show_metals_variation = metal_counts.any? && @filters.except('count_id_eq').empty?
+      return unless @show_metals_variation
+
+      opening_day = @period_start
+      closing_day = @period_end + 1.day
+
+      @metals_variation = metal_counts.sum do |count|
+        metal_value_before(count, closing_day) - metal_value_before(count, opening_day)
+      end.round(2)
+
+      period_metal_movements = Movement.where(count_id: metal_counts.map(&:id))
+                                       .where(emitted_at: @period_start.beginning_of_day..@period_end.end_of_day)
+                                       .includes(:count)
+      @metals_movements_value = period_metal_movements.sum do |movement|
+        MetalValue.price_at_date(movement.count.metal_type, movement.karat, movement.emitted_at).to_f * movement.amount.to_f
+      end.round(2)
+      @metals_price_variation = (@metals_variation - @metals_movements_value).round(2)
+    end
+
+    # Controvalore di un piano sui metalli considerando i movimenti precedenti al giorno
+    # indicato, valorizzati al prezzo di quel giorno: è lo stesso criterio con cui
+    # initial_amount_by_date calcola la giacenza complessiva, così i due numeri tornano.
+    def metal_value_before(count, date)
+      movements = count.movements.where('movements.year_month_day < ?', date_to_integer(date.year, date.month, date.day))
+      count.economic_value_at_date(date, movements).to_f
     end
 
     # Uscite del periodo raggruppate per voce di spesa, con i colori scelti dall'utente
