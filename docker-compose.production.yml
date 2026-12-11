@@ -37,22 +37,24 @@ services:
     environment:
       RAILS_ENV: production
       TZ: Europe/Rome
-      # Rails legge la connessione da qui; le tre variabili sotto servono a BackupDbCommand
-      # e al controllo di config/initializers/ensure_env_variables.rb
+      # Rails, e con lui il backup (AppBackup), legge la connessione da qui; le tre variabili
+      # sotto servono al controllo di config/initializers/ensure_env_variables.rb
       DATABASE_URL: postgres://${DATABASE_USER}:${DATABASE_PWD}@db:5432/${DATABASE}
       DATABASE: ${DATABASE}
       DATABASE_PWD: ${DATABASE_PWD}
       USER: ${DATABASE_USER}
-      DATABASE_HOST: db
-      DB_BACKUP_PATH: /var/www/db_backup
+      # Il server fa da solo un backup completo (database + storage) all'avvio e poi ogni giorno
+      BACKUP_PATH: /var/www/db_backup
       RAILS_MASTER_KEY: ${RAILS_MASTER_KEY}
       APP_HOST: ${APP_HOST}
       RAILS_MAX_THREADS: 5
       WEB_CONCURRENCY: 1
     volumes:
-      # I dump del database restano sull'host, così sopravvivono al container e sono
+      # I backup restano sull'host, così sopravvivono al container e sono
       # copiabili fuori dalla macchina dal cron di backup offsite
       - ${DATA_DIR}/db_backup:/var/www/db_backup
+      # I file caricati nell'app (Active Storage): senza volume sparirebbero con il container
+      - ${DATA_DIR}/storage:/rails/storage
     ports:
       # Solo loopback: nessuna esposizione sulla rete locale né su internet
       - "127.0.0.1:3000:3000"

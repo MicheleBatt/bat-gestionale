@@ -25,9 +25,7 @@ env :PATH, ENV['PATH']
 set :output, "#{path}/log/cron.log"
 set :environment, ENV['RAILS_ENV']
 
-every :day, at: '2 am' do
-  runner 'BackupDbJob.perform_now'
-end
+# Il backup non sta qui: lo fa il server dell'app da solo (AppBackup, config/initializers/app_backup.rb).
 
 every :day, at: '8 am' do
   runner 'MetalsValueGetterJob.perform_now'

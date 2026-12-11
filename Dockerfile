@@ -43,8 +43,9 @@ FROM base
 # Install packages needed for deployment.
 # Il client Postgres arriva dal repository ufficiale PGDG e non da Debian: serve la versione 16,
 # la stessa del server, perché pg_dump si rifiuta di esportare da un server più recente di sé.
+# rsync serve al backup per copiare i file di storage/ (AppBackup, AppRestore).
 RUN apt-get update -qq && \
-    apt-get install --no-install-recommends -y curl libvips ca-certificates gnupg && \
+    apt-get install --no-install-recommends -y curl libvips ca-certificates gnupg rsync && \
     echo "deb http://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list && \
     curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor -o /usr/share/keyrings/pgdg.gpg && \
     sed -i 's|deb http|deb [signed-by=/usr/share/keyrings/pgdg.gpg] http|' /etc/apt/sources.list.d/pgdg.list && \

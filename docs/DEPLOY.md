@@ -13,7 +13,7 @@ utente → Cloudflare (TLS + Access: whitelist email)
        docker compose ─┬─ app (Rails + Puma)
                        └─ db  (Postgres 16)
            ↓
-       SSD esterno USB: dati Postgres + dump di backup
+       SSD esterno USB: dati Postgres, file caricati (storage) e backup
 ```
 
 ---
@@ -61,11 +61,11 @@ sudo mount -a
 ```
 
 Prepara le cartelle dei dati. Il container dell'app gira come utente non privilegiato `rails`
-(uid 1000), quindi la cartella dei backup deve appartenergli:
+(uid 1000), quindi le cartelle dei file e dei backup devono appartenergli:
 
 ```bash
-sudo mkdir -p /mnt/ssd/numio/pgdata /mnt/ssd/numio/db_backup
-sudo chown -R 1000:1000 /mnt/ssd/numio/db_backup
+sudo mkdir -p /mnt/ssd/numio/pgdata /mnt/ssd/numio/storage /mnt/ssd/numio/db_backup
+sudo chown -R 1000:1000 /mnt/ssd/numio/storage /mnt/ssd/numio/db_backup
 ```
 
 ## 4. Docker
@@ -128,23 +128,91 @@ docker compose -f docker-compose.production.yml --env-file .env.production exec 
 
 ## 8. Job schedulati
 
+Il backup non ha bisogno di cron: lo fa il server dell'app da solo (vedi la sezione 9).
+
 Nel container non gira cron, quindi `config/schedule.rb` (whenever) non viene usato in produzione:
-i due job sono lanciati dal cron dell'host. `crontab -e`:
+il recupero dei valori dei metalli è lanciato dal cron dell'host. `crontab -e`:
 
 ```cron
-0 2 * * * cd /home/<utente>/numio && docker compose -f docker-compose.production.yml --env-file .env.production exec -T app bin/rails runner 'BackupDbJob.perform_now' >> /var/log/numio-cron.log 2>&1
 0 8 * * * cd /home/<utente>/numio && docker compose -f docker-compose.production.yml --env-file .env.production exec -T app bin/rails runner 'MetalsValueGetterJob.perform_now' >> /var/log/numio-cron.log 2>&1
 ```
 
-## 9. Backup fuori dalla macchina
+## 9. Backup e ripristino
 
-Il dump giornaliero finisce in `/mnt/ssd/numio/db_backup`, ma sulla stessa macchina: se il Pi si
-guasta, spariscono anche i backup. Configura una destinazione remota con `rclone config`
-(Google Drive, Dropbox, un altro server) e aggiungi al crontab:
+**Backup automatico.** Il server dell'app fa da solo un backup completo **all'avvio**, se l'ultimo
+ha più di 24 ore, e poi ricontrolla ogni ora: riavviare spesso il container non moltiplica i backup.
+Il codice è in `AppBackup` e `AppRestore` (`app/services/`). Ogni backup è una cartella in
+`/mnt/ssd/numio/db_backup`:
+
+```
+numio_production_2026-12-11_020000/
+  database.dump    il database (pg_dump in formato «custom», compresso)
+  storage/         i file di Active Storage (oggi l'app non ne usa, la cartella è vuota)
+  manifest.json    data, database, numero di record e di file, file mancanti
+```
+
+- Si tengono gli ultimi 14 backup; i più vecchi si cancellano da soli. I file di `storage/` uguali al
+  backup precedente sono collegamenti fisici allo stesso file, quindi non occupano spazio in più.
+- Il backup si salva solo se `pg_dump` è riuscito, `pg_restore` sa rileggere il dump e i file sono
+  stati copiati; prima è una cartella `.partial`. L'esito finisce nel log dell'app (`[backup]`):
+
+  ```bash
+  docker compose -f docker-compose.production.yml --env-file .env.production logs app | grep '\[backup\]'
+  ```
+
+- Non contiene `RAILS_MASTER_KEY`: conservala a parte (per esempio in un gestore di password).
+- Si spegne con `BACKUP=0` nell'ambiente del container.
+
+A mano (con il server acceso):
+
+```bash
+docker compose -f docker-compose.production.yml --env-file .env.production exec app bin/rails backup:create
+docker compose -f docker-compose.production.yml --env-file .env.production exec app bin/rails backup:list
+```
+
+**Ripristino completo (database + file).** Va fatto a server fermo, con il database acceso:
+
+```bash
+cd ~/numio
+docker compose -f docker-compose.production.yml --env-file .env.production stop app
+docker compose -f docker-compose.production.yml --env-file .env.production run --rm app bin/rails backup:list
+docker compose -f docker-compose.production.yml --env-file .env.production run --rm app bin/rails backup:restore
+#   oppure un backup preciso: ... run --rm -e BACKUP=numio_production_2026-12-11_020000 app bin/rails backup:restore
+docker compose -f docker-compose.production.yml --env-file .env.production up -d app
+```
+
+`backup:restore` mostra data e commit del backup e chiede di scrivere «ripristina» (oppure
+`-e CONFERMA=ripristina`). Poi:
+
+1. controlla il backup: manifest, dump leggibile e cartella dei file;
+2. se il database c'è, **salva prima lo stato attuale** in un backup `…_prima-del-ripristino`, che la
+   rotazione non cancella mai: se il ripristino era sbagliato, si torna indietro con `BACKUP=<quello>`;
+3. se il database non c'è (disastro, macchina nuova) lo crea; poi lo riempie con `pg_restore --clean`
+   in una sola transazione: o riesce tutto, o non cambia niente;
+4. rende `storage/` identica a quella del backup (i file arrivati dopo si tolgono);
+5. controlla che ogni record di Active Storage abbia il suo file.
+
+Al riavvio l'entrypoint esegue `db:prepare`, che applica le migrazioni se il codice è più nuovo del
+backup.
+
+**Su una macchina nuova:** sezioni 1-6 con lo stesso `RAILS_MASTER_KEY`, copia la cartella del backup
+in `/mnt/ssd/numio/db_backup` (proprietario 1000:1000), poi il ripristino qui sopra.
+
+**In sviluppo** gli stessi comandi senza Docker: `bin/rails backup:create`, `bin/rails backup:list`,
+`bin/rails backup:restore` (i backup sono in `db_backup/`).
+
+### Copia fuori dalla macchina
+
+I backup restano sullo stesso SSD dell'app: se il Pi o il disco si guastano, spariscono anche loro.
+Configura una destinazione remota con `rclone config` (Google Drive, Dropbox, un altro server) e
+aggiungi al crontab:
 
 ```cron
-30 2 * * * rclone copy /mnt/ssd/numio/db_backup <remote>:numio-backup >> /var/log/numio-cron.log 2>&1
+30 * * * * rclone copy /mnt/ssd/numio/db_backup <remote>:numio-backup --exclude '*.partial/**' >> /var/log/numio-cron.log 2>&1
 ```
+
+`rclone copy` non cancella sul remoto i backup tolti dalla rotazione locale: ogni tanto vanno
+sfoltiti a mano.
 
 ## 10. Cloudflare Tunnel e Access
 
